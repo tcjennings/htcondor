@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# htcondor-macos/build.sh scratch (build tree, wheel staging)
+htcondor-macos/work/
