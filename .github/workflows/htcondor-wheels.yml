@@ -1,0 +1,110 @@
+# Build HTCondor's Python bindings for macOS arm64 and attach the wheel to a
+# release tagged htcondor-v<version>.
+#
+# Run from main (Actions > "HTCondor macOS wheels" > Run workflow):
+#   gh workflow run htcondor-wheels.yml -f version=25.0.15
+name: HTCondor macOS wheels
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "HTCondor version (builds tag v<version> of htcondor/htcondor)"
+        required: true
+      replace:
+        description: "Replace the wheel if the release already has one"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: htcondor-wheels-${{ inputs.version }}
+
+env:
+  VERSION: ${{ inputs.version }}
+  BUILD_PYTHON: "3.14"
+  # the wheel is tagged cp310-abi3; prove it imports on the oldest and newest
+  TEST_PYTHONS: "3.10 3.14 3.15"
+
+jobs:
+  build:
+    runs-on: macos-26  # arm64; the wheel still targets macOS 12+
+    timeout-minutes: 120
+    steps:
+      - name: Check version
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad version '$VERSION'"; exit 1; }
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: htcondor/htcondor
+          ref: v${{ inputs.version }}
+          path: htcondor-src
+          fetch-depth: 1
+
+      - uses: astral-sh/setup-uv@v10.4.2  # no major-version tags since v8
+
+      - name: Build wheel
+        run: |
+          uv python install "$BUILD_PYTHON"
+          htcondor-macos/build.sh "$(uv python find "$BUILD_PYTHON")" htcondor-src dist
+
+      - name: Smoke test
+        env:
+          CONDOR_CONFIG: ONLY_ENV
+        run: |
+          for py in $TEST_PYTHONS; do
+            uv venv -q -p "$py" "venv-$py"
+            uv pip install -q -p "venv-$py" dist/htcondor-*.whl
+            "venv-$py/bin/python" -c '
+          import sys, classad2, htcondor2
+          assert classad2.ClassAd({"a": 1})["a"] == 1
+          print(sys.version.split()[0], htcondor2.version())'
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel
+          path: dist/*.whl
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: htcondor-v${{ inputs.version }}
+      REPLACE: ${{ inputs.replace }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheel
+          path: dist
+
+      - name: Create or update release
+        run: |
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            wheel=$(basename dist/*.whl)
+            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$wheel"
+            cat > notes.md <<EOF
+          HTCondor $VERSION Python bindings (\`htcondor2\`, \`classad2\`, \`classad3\`) for macOS arm64, CPython 3.10+. Built from htcondor/htcondor tag \`v$VERSION\`.
+
+          In a uv project's \`pyproject.toml\` (Linux keeps using PyPI):
+
+          \`\`\`toml
+          [tool.uv.sources]
+          htcondor = { url = "$url", marker = "sys_platform == 'darwin'" }
+          \`\`\`
+          EOF
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "HTCondor $VERSION for macOS" --notes-file notes.md
+          fi
+          clobber=()
+          if [ "$REPLACE" = true ]; then clobber=(--clobber); fi
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" dist/*.whl "${clobber[@]}"
