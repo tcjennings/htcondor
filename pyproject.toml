@@ -1,0 +1,39 @@
+# Workspace root (virtual: not itself a package). Members live in packages/;
+# they share one lockfile (uv.lock) and one .venv here.
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[dependency-groups]
+dev = [
+    "pytest-htcondor-mini",
+    "htcondor==25.0.15",
+    "ruff",
+    "mypy",
+    "prek",
+]
+
+[tool.uv.sources]
+pytest-htcondor-mini = { workspace = true }
+# PyPI only has Linux wheels; on macOS use this repo's release.
+htcondor = { url = "https://github.com/tcjennings/htcondor/releases/download/htcondor-v25.0.15/htcondor-25.0.15-cp310-abi3-macosx_12_0_arm64.whl", marker = "sys_platform == 'darwin'" }
+
+[tool.pytest.ini_options]
+testpaths = ["packages/*/tests"]
+
+[tool.mypy]
+files = ["packages/*/src", "packages/*/tests"]
+strict = true
+
+# htcondor2 and classad2 have inline annotations but no py.typed marker, so
+# mypy would ignore them (PEP 561); use them anyway. Their __init__ modules
+# re-export names without __all__, which strict mode would otherwise reject.
+# Anything from the compiled *_impl modules is still Any.
+[[tool.mypy.overrides]]
+module = ["htcondor2", "htcondor2.*", "classad2", "classad2.*"]
+follow_untyped_imports = true
+implicit_reexport = true
+
+# docker's stubs (types-docker) aren't installed.
+[[tool.mypy.overrides]]
+module = ["docker", "docker.*"]
+ignore_missing_imports = true
