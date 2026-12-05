@@ -1,0 +1,64 @@
+# Run the workspace's tests on Linux, where the runner has Docker for the
+# htcondor/mini container and htcondor comes from PyPI. (GitHub's macOS arm64
+# runners can't run Docker.)
+#
+# Consumers install pytest-htcondor-mini from the source archive of a
+# pytest-htcondor-mini-v<version> tag, so pushing a tag also checks that it
+# matches the package's version.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    tags: ["pytest-htcondor-mini-v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The prek.toml hooks (ruff, mypy, uv lock --check, actionlint, shellcheck, ...),
+  # as a separate job so a lint failure doesn't hide the test results.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2  # no major-version tags since v8
+      - name: prek
+        run: uv run --frozen prek run --all-files --show-diff-on-failure --color always
+
+  # Once per run, not per matrix entry.
+  tag-version:
+    if: startsWith(github.ref, 'refs/tags/pytest-htcondor-mini-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2  # no major-version tags since v8
+      - name: Check tag matches package version
+        run: |
+          version=$(uv version --short --package pytest-htcondor-mini)
+          if [ "$GITHUB_REF_NAME" != "pytest-htcondor-mini-v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match package version $version"
+            exit 1
+          fi
+
+  test:
+    name: test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # see every version's result, not just the first failure
+      matrix:
+        # requires-python's floor through the newest release
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2  # no major-version tags since v8
+        with:
+          python-version: ${{ matrix.python-version }}  # sets UV_PYTHON
+      - name: Test
+        run: uv run --frozen pytest -rs

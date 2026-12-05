@@ -1,0 +1,33 @@
+[project]
+name = "pytest-htcondor-mini"
+version = "1.0.0"
+description = "pytest fixtures that run tests against a throwaway htcondor/mini container"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+classifiers = [
+    "Framework :: Pytest",
+    "Programming Language :: Python :: 3",
+    "Typing :: Typed",
+]
+dependencies = [
+    "pytest>=7",
+    "testcontainers>=4",
+    "docker",
+    # Provides htcondor2. PyPI only has Linux wheels; on macOS, add the
+    # wheel from this repo's releases yourself (see README).
+    # 25 is the floor: htcondor2 in 24.x is incomplete and unsupported here.
+    "htcondor>=25; sys_platform == 'linux'",
+]
+
+# This is what makes it a plugin: pytest loads every "pytest11" entry point
+# in the environment automatically, no conftest.py needed.
+[project.entry-points.pytest11]
+htcondor_mini = "pytest_htcondor_mini.plugin"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14"]
+build-backend = "uv_build"
