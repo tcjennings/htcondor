@@ -1,0 +1,45 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # .pre-commit-config.yaml: the remote hook repos' `rev`s (builtin and local
+  # repos have none to update).
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      pre-commit:
+        patterns:
+          - "*"
+
+  # The workspace's [dependency-groups] dev only. Dependabot counts anything
+  # outside [project] dependencies as "development", so uv_build (a package's
+  # [build-system] requirement) is excluded by name. htcondor is skipped anyway:
+  # Dependabot ignores packages with a uv url source, and its pin must match the
+  # macOS wheel in this repo's releases.
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    allow:
+      - dependency-type: development
+    ignore:
+      - dependency-name: uv_build
+    groups:
+      uv-dev:
+        patterns:
+          - "*"

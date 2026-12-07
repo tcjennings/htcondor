@@ -71,7 +71,7 @@ tag it also checks that the tag matches the package version.
 ## Develop
 
 ```sh
-make init           # uv sync, and install the prek.toml hooks (ruff, mypy, actionlint, shellcheck, …) to run on commit
+make init           # uv sync, and install the .pre-commit-config.yaml hooks (ruff, mypy, actionlint, shellcheck, …) to run on commit
 make test           # every package's tests; PYTEST_ARGS="-k roundtrip" to pass pytest arguments
 make wheels HTCONDOR_SRC=~/git/htcondor   # build the macOS wheel locally into wheels/
 uv build --package pytest-htcondor-mini   # plugin -> dist/ (not needed for releases)

@@ -12,7 +12,7 @@ $(VENV_STAMP): uv.lock
 	uv sync --frozen
 	touch $@
 
-# Installed once; prek prepares any hook environments a later prek.toml adds
+# Installed once; prek prepares any hook environments a later .pre-commit-config.yaml adds
 # on its next run.
 $(PRE_COMMIT_HOOK): | $(VENV_STAMP)
 	uv run --frozen prek install --prepare-hooks
