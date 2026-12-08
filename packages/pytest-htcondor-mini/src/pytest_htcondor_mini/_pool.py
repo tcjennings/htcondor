@@ -36,6 +36,9 @@ DEFAULT_IMAGE = "htcondor/mini:lts"
 HOSTNAME = "htc-mini"  # fixed so UID_DOMAIN (and thus token identities) are stable
 DEFAULT_USER = "submituser"  # unprivileged user pre-created in the image
 
+# Container environment that _start_container sets; the pool depends on it.
+_RESERVED_ENV = frozenset({"_CONDOR_COLLECTOR_PORT", "_CONDOR_TCP_FORWARDING_HOST"})
+
 # HoldReasonCode 16: job is held while its input is being spooled; not a failure.
 _HOLD_SPOOLING_INPUT = 16
 
@@ -510,7 +513,12 @@ def _wait_for_completion(schedd: Schedd, cluster: int, timeout: float) -> None:
         time.sleep(0.5)
 
 
-def _start_container(image: str, attempts: int) -> tuple[DockerContainer, int]:
+def _start_container(
+    image: str,
+    attempts: int,
+    mounts: Mapping[os.PathLike[str] | str, str],
+    env: Mapping[str, str],
+) -> tuple[DockerContainer, int]:
     """Start the container, publishing the pool's shared port on 127.0.0.1.
 
     Parameters
@@ -520,6 +528,11 @@ def _start_container(image: str, attempts: int) -> tuple[DockerContainer, int]:
     attempts : int
         How many free ports to try. Another process can take a free port
         before the container binds it; that fails the start and is retried.
+    mounts : mapping of path-like to str
+        Host paths to bind-mount read-write, each at its container path.
+    env : mapping of str to str
+        Extra environment variables for the container. Must not include
+        :data:`_RESERVED_ENV`.
 
     Returns
     -------
@@ -539,15 +552,25 @@ def _start_container(image: str, attempts: int) -> tuple[DockerContainer, int]:
     import docker.errors
     from testcontainers.core.container import DockerContainer
 
+    # Validate that all the host paths exist before starting the container to
+    # prevent silent creation of empty directories.
+    for host_path in mounts:
+        if not Path(host_path).exists():
+            raise FileNotFoundError(f"host path {host_path} doesn't exist")
+
     last_exc: docker.errors.APIError | None = None
     for _ in range(attempts):
         port = _free_port()
-        container = (
-            DockerContainer(image)
-            .with_kwargs(hostname=HOSTNAME)
-            .with_env("_CONDOR_COLLECTOR_PORT", str(port))  # shared port follows it
-            .with_env("_CONDOR_TCP_FORWARDING_HOST", "127.0.0.1")
-        )
+        container = DockerContainer(image).with_kwargs(hostname=HOSTNAME)
+        for name, value in env.items():
+            container.with_env(name, value)
+        container.with_env("_CONDOR_COLLECTOR_PORT", str(port))  # shared port follows
+        container.with_env("_CONDOR_TCP_FORWARDING_HOST", "127.0.0.1")
+        for host_path, container_path in mounts.items():
+            # Docker needs an absolute host path; testcontainers defaults to "ro".
+            container.with_volume_mapping(
+                Path(host_path).resolve(), container_path, mode="rw"
+            )
         # with_bind_ports() can't bind a host IP; docker-py's ports mapping
         # (passed through by start()) can. Keep the pool off external interfaces.
         # (testcontainers types the value as a bare host port, hence the ignore.)
@@ -569,12 +592,14 @@ def _start_container(image: str, attempts: int) -> tuple[DockerContainer, int]:
 
 
 @contextlib.contextmanager
-def mini_pool(
+def mini_pool(  # noqa: PLR0913
     image: str = DEFAULT_IMAGE,
     *,
     workdir: os.PathLike[str] | str | None = None,
     token_dir: os.PathLike[str] | str | None = None,
     attempts: int = 3,
+    mounts: Mapping[os.PathLike[str] | str, str] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> Generator[MiniPool]:
     """Start a pool in a container, yield it once it's ready, then stop it.
 
@@ -592,6 +617,19 @@ def mini_pool(
         Directory for the client's tokens. Defaults to ``workdir/tokens.d``.
     attempts : int, default 3
         How many free host ports to try when starting the container.
+    mounts : mapping of path-like to str, optional
+        Host paths to bind-mount into the container, read-write, mapped to
+        the absolute container path to mount each at, such as
+        ``{tmp_path / "config.d": "/etc/condor/config.d/99-test"}``. Relative
+        host paths are resolved against the current directory. Each must
+        exist. Jobs run as ``submituser``, whose uid generally isn't yours
+        on a Linux host, so a mount they write to must be writable by
+        everyone, such as a directory with mode ``0o777``.
+    env : mapping of str to str, optional
+        Extra environment variables for the container, such as
+        ``_CONDOR_*`` settings for its daemons. ``_CONDOR_COLLECTOR_PORT``
+        and ``_CONDOR_TCP_FORWARDING_HOST`` are set by the pool and can't be
+        given.
 
     Yields
     ------
@@ -600,6 +638,10 @@ def mini_pool(
 
     Raises
     ------
+    ValueError
+        If `env` sets a variable the pool sets itself.
+    FileNotFoundError
+        If a host path in `mounts` doesn't exist. Nothing is started.
     MiniPoolError
         If the container can't be started, its ``UID_DOMAIN`` can't be read,
         the pool isn't ready in time, or its port can't be reached from this
@@ -614,6 +656,10 @@ def mini_pool(
     and the temporary `workdir`, if one was made, is deleted. A `workdir` or
     `token_dir` you pass is yours and is left in place.
     """
+    mounts = mounts or {}
+    env = env or {}
+    if clash := sorted(_RESERVED_ENV & env.keys()):
+        raise ValueError(f"env can't set {', '.join(clash)}: the pool sets them")
     with contextlib.ExitStack() as cleanup:  # unwinds in reverse order
         work_path = Path(
             cleanup.enter_context(tempfile.TemporaryDirectory(prefix="htcondor-mini-"))
@@ -621,7 +667,7 @@ def mini_pool(
             else workdir
         )
         token_path = work_path / "tokens.d" if token_dir is None else Path(token_dir)
-        container, port = _start_container(image, attempts)
+        container, port = _start_container(image, attempts, mounts, env)
         cleanup.callback(container.stop)
 
         cmd = ["condor_config_val", "UID_DOMAIN"]

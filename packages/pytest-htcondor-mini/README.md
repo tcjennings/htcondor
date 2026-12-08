@@ -15,6 +15,8 @@ Installing the package registers the plugin; no `conftest.py` needed.
 | `htcondor_mini_pool` | session | The same pool, without touching this process's environment or config |
 | `collector` | function | `htcondor2.Collector` for the pool |
 | `schedd` | function | `htcondor2.Schedd` for the pool; jobs left in the queue are removed afterwards |
+| `htcondor_mini_mounts` | session | Override to bind-mount host paths into the pool's container (empty by default) |
+| `htcondor_mini_env` | session | Override to set environment variables in the pool's container (empty by default) |
 
 One container serves the whole session. HTCondor's config is global to the
 process, so `htcondor_mini` applies it per test module: the environment is set
@@ -40,6 +42,67 @@ def test_schedds(htcondor_mini):
 Avoid a module-level `import htcondor2` in test files: if the bindings aren't
 installed it fails collection of the whole file, so neither deselecting nor
 skipping (below) can help.
+
+## Customising the container
+
+Override `htcondor_mini_mounts` and `htcondor_mini_env` to add bind mounts
+and environment variables to the pool's container, for example to give its
+daemons extra config:
+
+```python
+# conftest.py at the root of your tests
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture(scope="session")
+def htcondor_mini_mounts():
+    # host path (must exist) -> absolute container path; mounted read-write
+    return {Path(__file__).parent / "condor.conf": "/etc/condor/config.d/99-tests"}
+
+
+@pytest.fixture(scope="session")
+def htcondor_mini_env():
+    return {"_CONDOR_NUM_CPUS": "4"}
+```
+
+`_CONDOR_COLLECTOR_PORT` and `_CONDOR_TCP_FORWARDING_HOST` are set by the pool;
+giving either in `htcondor_mini_env` raises `ValueError`.
+
+Every host path must already exist; a missing one raises `FileNotFoundError`
+before the container starts, rather than Docker creating an empty directory
+in its place. Mounts are read-write, but ordinary file permissions still
+apply: jobs run as `submituser` (`pytest_htcondor_mini.DEFAULT_USER`), whose
+uid generally isn't yours on a Linux host. For jobs to write to a mount, make
+it writable by everyone, for example:
+
+```python
+@pytest.fixture(scope="session")
+def shared_dir(tmp_path_factory):
+    # resolved, so the same path works on both sides (macOS tmp is a symlink)
+    path = tmp_path_factory.mktemp("shared").resolve()
+    path.chmod(0o777)  # a file job need only rewrite can be 0o666 instead
+    return path
+
+
+@pytest.fixture(scope="session")
+def htcondor_mini_mounts(shared_dir):
+    # mounted at the same path, so jobs and the host can use one path
+    return {shared_dir: str(shared_dir)}
+```
+
+Files that jobs create there are owned by `submituser`'s uid but are readable
+by everyone (the container's umask is `022`), so tests can read them from the
+host. Docker Desktop on macOS maps ownership to you, so missing permissions
+may only show up on Linux.
+
+The overrides must be session-scoped (a narrower scope fails with
+`ScopeMismatch`) and belong in the **root** `conftest.py`. The pool is started
+once per session, so an override in a subdirectory's `conftest.py` is used or
+silently ignored depending on which test happens to start the pool. For a pool
+configured differently from the session's, call
+`pytest_htcondor_mini.mini_pool(mounts=..., env=...)` directly.
 
 ## When the pool can't run
 
