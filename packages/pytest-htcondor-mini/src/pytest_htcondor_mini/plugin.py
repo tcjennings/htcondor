@@ -11,6 +11,8 @@ htcondor_mini_pool : The pool, started once per session.
 htcondor_mini : The pool, with this process configured for it per test module.
 collector : An ``htcondor2.Collector`` for the pool.
 schedd : An ``htcondor2.Schedd`` for the pool.
+htcondor_mini_mounts : Host paths to bind-mount into the pool's container.
+htcondor_mini_env : Environment variables for the pool's container.
 
 Notes
 -----
@@ -44,7 +46,7 @@ import pytest
 from ._pool import DEFAULT_IMAGE, MiniPool, mini_pool, reload_htcondor_config
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
 
     from htcondor2 import Collector, Schedd
 
@@ -200,13 +202,20 @@ def _docker_available() -> str | None:
 # a caller passes, so they aren't listed under Parameters (PR01).
 @pytest.fixture(scope="session")
 def htcondor_mini_pool(  # numpydoc ignore=PR01
-    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    htcondor_mini_mounts: Mapping[os.PathLike[str] | str, str],
+    htcondor_mini_env: Mapping[str, str],
 ) -> Iterator[MiniPool]:
     """Yield the pool, started once per session.
 
     This process's environment and HTCondor config are left untouched. Use
     ``htcondor_mini`` to have them pointed at the pool, or apply ``pool.env``
     yourself, for example to a subprocess.
+
+    The container gets the mounts and environment from the
+    ``htcondor_mini_mounts`` and ``htcondor_mini_env`` fixtures; override them
+    to customise it.
 
     Yields
     ------
@@ -234,6 +243,8 @@ def htcondor_mini_pool(  # numpydoc ignore=PR01
         request.config.getoption("--htcondor-mini-image"),
         workdir=tmp_path_factory.mktemp("htcondor-mini"),
         token_dir=tmp_path_factory.mktemp("htcondor-tokens"),
+        mounts=htcondor_mini_mounts,
+        env=htcondor_mini_env,
     ) as pool:
         yield pool
 
@@ -320,3 +331,50 @@ def schedd(htcondor_mini: MiniPool) -> Iterator[Schedd]:  # numpydoc ignore=PR01
     # don't let one test's leftover jobs affect the next (raises if there are none)
     with contextlib.suppress(htcondor2.HTCondorException):
         s.act(htcondor2.JobAction.Remove, "true")
+
+
+@pytest.fixture(scope="session")
+def htcondor_mini_mounts() -> Mapping[os.PathLike[str] | str, str]:
+    """Return a mapping of host paths to mount into the pool's container.
+
+    Returns
+    -------
+    Mapping[os.PathLike or str, str]
+        Host paths, which must exist, mapped to the absolute container path
+        to bind-mount each at, read-write. Empty by default. For
+        ``submituser`` to write to a mount, it must be writable by
+        everyone, such as a directory with mode ``0o777``: its uid
+        generally doesn't match yours on a Linux host.
+
+    Notes
+    -----
+    Override this in the root ``conftest.py``, as a session-scoped fixture.
+    A narrower scope fails with ``ScopeMismatch``. The pool is started once
+    per session, with the overrides visible to the first test that needs it,
+    so an override in a subdirectory's ``conftest.py`` applies or is silently
+    ignored depending on which test runs first.
+    """
+    return {}
+
+
+@pytest.fixture(scope="session")
+def htcondor_mini_env() -> Mapping[str, str]:
+    """Return a mapping of environment variables for the pool's container.
+
+    Returns
+    -------
+    Mapping[str, str]
+        Environment variables to set in the pool's container, such as
+        ``_CONDOR_*`` settings for its daemons. ``_CONDOR_COLLECTOR_PORT`` and
+        ``_CONDOR_TCP_FORWARDING_HOST`` are set by the pool and can't be given.
+        Empty by default.
+
+    Notes
+    -----
+    Override this in the root ``conftest.py``, as a session-scoped fixture.
+    A narrower scope fails with ``ScopeMismatch``. The pool is started once
+    per session, with the overrides visible to the first test that needs it,
+    so an override in a subdirectory's ``conftest.py`` applies or is silently
+    ignored depending on which test runs first.
+    """
+    return {}

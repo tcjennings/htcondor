@@ -226,3 +226,87 @@ def test_unreachable_pool_raises(
         pass
     (pool,) = started
     _assert_cleaned_up(pool)
+
+
+def _config_val(pool: MiniPool, name: str) -> str:
+    result = pool.container.exec(["condor_config_val", name])
+    assert result.exit_code == 0, result.output
+    return result.output.decode().strip()
+
+
+def test_mini_pool_mounts_and_env(
+    htcondor_mini_pool: MiniPool,  # needs htcondor2 and Docker, like the pool tests
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "99-test"
+    config.write_text("MINI_POOL_FROM_MOUNT = mounted\n")
+    with mini_pool(
+        workdir=tmp_path,
+        mounts={config: "/etc/condor/config.d/99-test"},
+        env={"_CONDOR_MINI_POOL_FROM_ENV": "from-env"},
+    ) as pool:
+        assert _config_val(pool, "MINI_POOL_FROM_MOUNT") == "mounted"
+        assert _config_val(pool, "MINI_POOL_FROM_ENV") == "from-env"
+
+
+def test_mini_pool_rejects_reserved_env(tmp_path: Path) -> None:
+    # checked before any container is started, so this needs no Docker
+    with (
+        pytest.raises(ValueError, match="_CONDOR_COLLECTOR_PORT"),
+        mini_pool(workdir=tmp_path, env={"_CONDOR_COLLECTOR_PORT": "9618"}),
+    ):
+        pass
+
+
+def test_mini_pool_rejects_missing_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from testcontainers.core.container import DockerContainer
+
+    # Docker would create a missing bind-mount source as an empty directory.
+    # The check runs before any container starts, so this needs no Docker.
+    def no_start(self: DockerContainer) -> None:
+        pytest.fail("container started despite a missing mount source")
+
+    monkeypatch.setattr(DockerContainer, "start", no_start)
+    missing = tmp_path / "absent" / "config.d"
+    with (
+        pytest.raises(FileNotFoundError, match=re.escape(str(missing))),
+        mini_pool(workdir=tmp_path, mounts={missing: "/etc/condor/config.d/99"}),
+    ):
+        pass
+    assert not (tmp_path / "absent").exists()
+
+
+def test_mini_pool_mount_at_same_path_is_writable(
+    htcondor_mini_pool: MiniPool,  # needs htcondor2 and Docker, like the pool tests
+    tmp_path: Path,
+) -> None:
+    # Resolved, so the container path is the real one (macOS tmp is a symlink).
+    shared = (tmp_path / "shared.txt").resolve()
+    shared.touch()
+    shared.chmod(0o666)  # submituser's uid needn't match the host user's
+    with mini_pool(workdir=tmp_path, mounts={shared: str(shared)}) as pool:
+        result = pool.container.get_wrapped_container().exec_run(
+            ["sh", "-c", 'id -un > "$0"', str(shared)], user=DEFAULT_USER
+        )
+        assert result.exit_code == 0, result.output
+    assert shared.read_text() == f"{DEFAULT_USER}\n"
+
+
+def test_mini_pool_dir_mount_at_same_path_is_writable(
+    htcondor_mini_pool: MiniPool,  # needs htcondor2 and Docker, like the pool tests
+    tmp_path: Path,
+) -> None:
+    # Resolved, so the container path is the real one (macOS tmp is a symlink).
+    shared = (tmp_path / "shared").resolve()
+    shared.mkdir()
+    shared.chmod(0o777)  # submituser's uid needn't match the host user's
+    with mini_pool(workdir=tmp_path, mounts={shared: str(shared)}) as pool:
+        result = pool.container.get_wrapped_container().exec_run(
+            ["sh", "-c", 'id -un > "$0/created.txt"', str(shared)],
+            user=DEFAULT_USER,
+        )
+        assert result.exit_code == 0, result.output
+    assert [p.name for p in shared.iterdir()] == ["created.txt"]
+    assert (shared / "created.txt").read_text() == f"{DEFAULT_USER}\n"
